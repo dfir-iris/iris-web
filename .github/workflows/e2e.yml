@@ -5,7 +5,6 @@ name: End-to-end tests
 #
 # Triggers:
 #   - Manual (workflow_dispatch)
-#   - Nightly at 03:00 UTC (flake detection against the current branch tags)
 #   - Push to develop or master (master is the default branch — there is no
 #     `main` here, so releases merged to master must trigger this too)
 #   - repository_dispatch (sub-repo-published) — fired by iris-backend or
@@ -14,8 +13,6 @@ name: End-to-end tests
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * *'
   repository_dispatch:
     types: [sub-repo-published]
   push:
