@@ -26,7 +26,7 @@ services:
     restart: always
 
   db:
-    image: ghcr.io/dfir-iris/iris-db:${IRIS_VERSION:-v3.0.0-beta.25}
+    image: ghcr.io/dfir-iris/iris-db:${IRIS_VERSION:-v3.0.0-beta.26}
     container_name: iris_db
     environment:
       - POSTGRES_USER
@@ -50,7 +50,7 @@ services:
     restart: always
 
   app:
-    image: ghcr.io/dfir-iris/iris-backend:${IRIS_VERSION:-v3.0.0-beta.25}
+    image: ghcr.io/dfir-iris/iris-backend:${IRIS_VERSION:-v3.0.0-beta.26}
     container_name: iris_app
     command: ["./iris-entrypoint.sh", "iriswebapp"]
     depends_on:
@@ -101,7 +101,7 @@ services:
     restart: always
 
   worker:
-    image: ghcr.io/dfir-iris/iris-backend:${IRIS_VERSION:-v3.0.0-beta.25}
+    image: ghcr.io/dfir-iris/iris-backend:${IRIS_VERSION:-v3.0.0-beta.26}
     container_name: iris_worker
     command:
       [
@@ -153,7 +153,7 @@ services:
     restart: always
 
   nginx:
-    image: ghcr.io/dfir-iris/iris-nginx:${IRIS_VERSION:-v3.0.0-beta.25}
+    image: ghcr.io/dfir-iris/iris-nginx:${IRIS_VERSION:-v3.0.0-beta.26}
     container_name: iris_nginx
     # nginx only proxies to app + frontend; worker is async-only (Celery)
     # and its slow startup shouldn't gate the public interface coming up.
@@ -185,7 +185,7 @@ services:
     restart: always
 
   frontend:
-    image: ghcr.io/dfir-iris/iris-frontend:${IRIS_VERSION:-v3.0.0-beta.25}
+    image: ghcr.io/dfir-iris/iris-frontend:${IRIS_VERSION:-v3.0.0-beta.26}
     container_name: iris_frontend
     environment:
       - PUBLIC_EXTERNAL_API_URL=${PUBLIC_EXTERNAL_API_URL:-https://${IRIS_HOSTNAME:-127.0.0.1}}
@@ -250,7 +250,7 @@ volumes:
 configs:
   rabbitmq_conf:
     # RabbitMQ 4.3+ refuses non-durable queues that are not exclusive.
-    # IRIS backends before Celery 5.7 (up to v3.0.0-beta.25) declare the
+    # IRIS backends before Celery 5.7 (up to v3.0.0-beta.26) declare the
     # worker's remote control and event queues, and the Socket.IO relay
     # queue, that way: the broker drops the connection and the worker
     # never consumes. This lets an older IRIS_VERSION run against this
