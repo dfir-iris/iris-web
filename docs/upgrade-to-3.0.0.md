@@ -1,8 +1,8 @@
-# Upgrading IRIS to v3.0.0-beta
+# Upgrading IRIS to v3.0.0
 
 > **Audience:** operators currently running IRIS **v2.4.29** (or any v2.4.x)
 > against the bundled `iriswebapp_db` image, which ships PostgreSQL **12**.
-> **Target:** v3.0.0-beta.30, which ships PostgreSQL **18** in the same image.
+> **Target:** v3.0.0-beta.30, whose `iris-db` image ships PostgreSQL **18**.
 
 This release upgrades the bundled database from PostgreSQL 12 to PostgreSQL
 18. A PG18 server **cannot read a PG12 data directory** — simply pulling the
@@ -19,6 +19,18 @@ point until you choose to reclaim the backup.
 
 ## 1. Before you start
 
+- **Check Docker.** v3 needs Docker Engine **25.0** or later and the
+  Docker Compose plugin **2.23.1** or later (`docker version`,
+  `docker compose version`). The compose file uses healthcheck
+  `start_interval`, which Compose refuses on older engines ("can't set
+  healthcheck.start_interval as feature require Docker Engine v25 or
+  later"), and an inline `configs` entry, which older Compose releases
+  cannot read. The legacy Python `docker-compose` v1 cannot run v3 at all.
+- **Rehearse on a copy first.** Restore a copy of your production
+  `db_data` volume (or the cold tarball of §3.3) on a spare host and run
+  the whole procedure there. It tells you how long the dump, the restore
+  and the first boot (§3.4) take on your data before you commit to a
+  window.
 - **Schedule a maintenance window.** IRIS must be stopped for the duration
   of the migration. Dump/restore time is roughly proportional to database
   size; on a typical case-management instance budget 1–5 minutes per GB of
@@ -32,14 +44,17 @@ point until you choose to reclaim the backup.
   ```
 - **Confirm your `.env`** still has the original `POSTGRES_USER` and
   `POSTGRES_PASSWORD`. The migration script reads them to authenticate
-  against both the PG12 dump and the PG18 restore.
+  against both the PG12 dump and the PG18 restore. If a password holds a
+  `$` or a backslash, put it in single quotes (`POSTGRES_PASSWORD='…'`):
+  outside single quotes Compose expands those characters, the script
+  cannot reproduce that, and it stops rather than guess.
 - **Plan for `.env` changes.** V3 introduces several new required
   variables and expects a self-signed TLS cert in a specific path — see
   §3.2b below. Do not skip that step, or the stack will fail to boot
   even after the DB migration succeeds.
 - **Update the IRIS source tree** to the v3.0.0-beta.30 tag before running
   the migration — the script lives at
-  `scripts/upgrade-db-pg12-to-pg18.sh`.
+  `scripts/upgrade-db-pg12-to-pg18.sh`. §3.2 lists what to save first.
 
 ## 2. What changes
 
@@ -55,6 +70,7 @@ point until you choose to reclaim the backup.
 | REST API surface reachable from outside | v1 (`/case/…`, `/manage/…`) and `/api/v2/…` | `/api/v2/…` only — see §2.3 |
 | PG client auth method | `md5` (PG12 default) | `scram-sha-256` (PG18 default) — the migration script re-hashes existing roles automatically |
 | Existing logins | carried over | **all sessions closed** — everyone signs in once after the upgrade, see §2.4 |
+| Permissions for the features new in v3 | n/a | granted to administrator groups only — see §2.5 |
 
 The IRIS application schema is unchanged by this jump itself — Alembic
 migrations are applied as normal on first boot of the new app container.
@@ -127,7 +143,7 @@ What to do:
     in v2 writes to it.
 
   If you depend on one of these, please open an issue so it can be
-  prioritised before v3.0.0 final.
+  prioritised.
 
 Nothing in the IRIS UI itself uses v1, so this affects external API
 consumers only.
@@ -158,6 +174,27 @@ What to do about it:
   session that predated the setting being turned on could keep going
   without being challenged.
 
+### 2.5 Who gets the new features
+
+V3 adds features that v2.4 did not have — alert clusters, cluster
+rules, investigation flows, war rooms — and gives custom dashboards
+their own read, write and share permissions. The first boot of v3 sets
+them as follows:
+
+- **Groups holding *Server administrator*** — the stock Administrators
+  group, and any group you gave that permission — get every new
+  permission. Administrators reach the whole of v3 straight away.
+- **Every other group, the stock Analysts group included, gets none of
+  them.** A fresh v3 install does not give them to Analysts either:
+  who may use what is your decision. Grant them under Settings › Access
+  control › Groups.
+- **Custom dashboards from v2.4.25 to v2.4.29 keep their access.** Those
+  releases had `statistics_read` plus `custom_dashboards_read`,
+  `custom_dashboards_write` and `custom_dashboards_share`. A group that
+  held `statistics_read` or `custom_dashboards_read` gets *Read custom
+  dashboards*; write and share become *Write* and *Share custom
+  dashboards*. The dashboards themselves are kept.
+
 ## 3. Migration procedure (docker-compose deployments)
 
 The steps below correspond to the automation in
@@ -180,6 +217,25 @@ migrate.
 V3 introduces the submodule layout — `iris-web` becomes the meta-repo
 with `iris-backend` and `iris-frontend` submodules. When checking out
 the tag, update submodules too.
+
+**Save your local files first.** v2.4.x keeps the development
+certificate pair `certificates/web_certificates/iris_dev_cert.pem` /
+`iris_dev_key.pem` (and `certificates/rootCA/`) under version control;
+v3 does not. The checkout deletes those files if they are as
+shipped, and refuses to run if you replaced them with your own
+certificate under the same names. The same refusal applies to any
+other tracked file you edited, `docker-compose.yml` for instance.
+
+```bash
+git status --short                       # each M line is a local edit
+mkdir -p ../iris-v2-backup
+cp -a .env certificates ../iris-v2-backup/
+git diff > ../iris-v2-backup/local-changes.patch
+git stash                                # only if git status listed edits
+```
+
+Do not `git stash pop` onto v3: its compose file and layout differ.
+Re-apply what you still need by hand, with the patch as reference.
 
 ```bash
 git fetch --tags
@@ -238,7 +294,8 @@ and expected mount path have not changed** — but the directory may not
 yet exist in a fresh v3 checkout, since the cert files are now
 `.gitignore`d.
 
-- **Reusing v2 certs:** copy them into
+- **Reusing v2 certs:** copy them from
+  `../iris-v2-backup/certificates/web_certificates/` (§3.2) into
   `certificates/web_certificates/` with the filenames named above (or
   update `.env`).
 - **Generating a fresh self-signed pair (dev only):**
@@ -284,10 +341,16 @@ The script:
    volume is **kept**, not deleted, until you choose to reclaim it.
 5. **Restore** — creates a fresh `<project>_db_data` volume, boots a
    throwaway `postgres:18-alpine` against it, replays the dump with
-   `psql -v ON_ERROR_STOP=1`, then stops.
+   `psql -v ON_ERROR_STOP=1`, re-hashes the IRIS role passwords (§6),
+   then stops. The restore runs as a throwaway superuser, `migrator`;
+   PostgreSQL will not drop the role a cluster was initialised with, so
+   the script leaves it unable to log in and without a password.
 
 The script is idempotent: each step detects prior completion and skips.
-If it dies halfway through you can simply rerun it.
+If it dies halfway through you can simply rerun it. Once the restore
+has completed it writes `backups/iris_pg12_dump_<timestamp>.sql.restored`,
+and from then on a rerun stops without touching the database: replaying
+the dump would overwrite everything IRIS has written since.
 
 ### 3.4 Bring up v3.0.0-beta.30
 
@@ -302,6 +365,18 @@ applies any Alembic migrations on first boot — watch the logs:
 ```bash
 docker compose logs -f app
 ```
+
+The first boot runs every migration between your v2.4 release and v3
+before the app starts answering, and on a large database that can
+outlast the app healthcheck's 240-second `start_period`. `docker
+compose up -d` then reports the `app` container unhealthy and leaves
+`worker` and `nginx` down. The migrations are still running: **do not
+stop or restart the `app` container.** An interrupted upgrade rolls
+back to the last migration that committed and runs the rest again on
+the next boot — it is safe, but the work since that point is lost.
+Wait until the logs show gunicorn's `Listening at:` line, then run
+`docker compose up -d` again to start the rest. The rehearsal (§1)
+tells you how long to expect.
 
 ### 3.5 Verify
 
@@ -325,7 +400,7 @@ PG12 volume and the on-disk backup artefacts:
 
 ```bash
 docker volume rm <project>_db_data_pg12_backup
-rm backups/iris_pg12_*.tar.gz backups/iris_pg12_*.sql
+rm backups/iris_pg12_*.tar.gz backups/iris_pg12_*.sql backups/iris_pg12_*.sql.restored
 ```
 
 Do not do this on the same day as the migration. Wait until the next
@@ -377,7 +452,7 @@ Docker Compose is the only one. The Helm chart and the EKS manifests
 under `iris-backend/deploy/` are v2-era artefacts that were never
 updated for v3 — there are no v3.0.0-beta.30 manifests to apply, and
 applying the ones in the tree gets you a v2 stack or a broken one.
-Kubernetes support is intended to return before v3.0.0 stable; no date
+Kubernetes support is intended to return in a later v3 release; no date
 is promised.
 
 What is actually wrong, so you can verify it yourself:
@@ -390,18 +465,18 @@ What is actually wrong, so you can verify it yourself:
 | `deploy/kubernetes/charts/values.yaml`, `Chart.yaml` | still `iriswebapp-app` / `iriswebapp-worker` naming; `appVersion: "2.4.5"` |
 | `iris-backend/.github/workflows/chart-releaser.yml` | triggers on `branches: [main]`, and `iris-backend` has no `main` branch — the chart has never been published to a Helm repository |
 
-### 5.1 What to do for the beta
+### 5.1 What to do in the meantime
 
 Pick one:
 
 - **Stay on v2.4.x.** Your current Kubernetes deployment keeps working
-  on PG12. Do nothing. Wait for Kubernetes support to land before
-  v3.0.0 stable.
+  on PG12. Do nothing. Wait for Kubernetes support to land in a later
+  v3 release.
 - **Move to Docker Compose.** Follow §3 for the target stack, and §5.2
   below to get your data from the PVC into the compose volume.
 
 Do not try to hand-roll v3 manifests off the chart for a production
-instance during the beta — the missing frontend service, the nginx
+instance — the missing frontend service, the nginx
 routing split between `/api/*` and the SvelteKit app (§2.1), and the
 new required env vars (§3.2b) are not modelled anywhere in
 `deploy/`.
@@ -487,6 +562,12 @@ The `ALTER USER ... WITH PASSWORD` re-encodes using PG18's active
 **The migration script failed halfway through — do I need to start
 over?** No. The script is restartable: each step detects prior
 completion and skips it. Rerun the same command and it will pick up
-from where it left off. If step 5 (restore) failed and you want to
-force a full replay of just the restore against the fresh PG18 volume,
-export `RESUME_FROM_RESTORE=1` before rerunning.
+from where it left off. If step 5 (restore) failed, the rerun sees the
+preserved PG12 volume and the dump, and replays just the restore
+against the PG18 volume.
+
+**A v3 beta crash-looped on `Can't locate revision identified by
+'e5d79b8c4a55'` — is that fixed?** Yes. Databases written by v2.4.25 to
+v2.4.29 carry that revision, which the betas did not know. This
+release upgrades them like any other v2.4 database. If you hit it, roll
+back (§4), then follow this procedure again.
