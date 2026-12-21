@@ -40,8 +40,6 @@ Starting with v3, IRIS ships as three coordinated repos:
 
 The backend and frontend are wired into iris-web as git submodules. `docker compose up` pulls pre-built images from `ghcr.io/dfir-iris/iris-{backend,db,nginx,frontend}` — no build step, no submodule init required for pull-only deployments.
 
-⚠️ **v3.0.0-beta.30 is a beta release. Not recommended for production use. For production, use the latest stable release, v2.4.29.**
-
 ### Running Iris
 
 ``` bash
@@ -110,7 +108,7 @@ alongside the code they describe:
   backend service architecture and data flow.
 - [`iris-backend/deploy/`](./iris-backend/deploy/) — Helm chart and EKS
   manifests. **v2-era, and not usable for v3.0.0-beta.30**: Docker Compose
-  is the only supported deployment path for the beta. See
+  is the only supported deployment path for v3. See
   [`docs/upgrade-to-3.0.0.md`](./docs/upgrade-to-3.0.0.md) §5.
 - [`docs/upgrade-to-3.0.0.md`](./docs/upgrade-to-3.0.0.md) — v2.4.x →
   v3 upgrade procedure (docker-compose; §5 covers what Kubernetes
