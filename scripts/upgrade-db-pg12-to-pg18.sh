@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# IRIS v3.0.0-beta database migration: PostgreSQL 12 -> 18
+# IRIS v3 database migration: PostgreSQL 12 -> 18
 #
 # This script performs a logical dump-and-restore migration of the IRIS
 # database volume. It is designed for the docker-compose deployment and
@@ -8,7 +8,8 @@
 # by reverting docker-compose.yml and pointing back at the preserved
 # volume.
 #
-# It is SAFE to re-run: each step checks state before acting.
+# It is SAFE to re-run: each step checks state before acting, and once a
+# restore has completed a re-run stops without touching the database.
 #
 # What it does (in order):
 #   1. Sanity-checks: docker available, compose project present, db service stopped.
@@ -19,13 +20,18 @@
 #   4. Renames the old volume to <project>_db_data_pg12_backup (preserved).
 #   5. Creates a fresh empty volume that the new PG18 image will initialise.
 #   6. Boots a temporary postgres:18-alpine container against the new volume,
-#      waits for it to be ready, then restores the dump.
+#      waits for it to be ready, restores the dump, re-hashes the IRIS role
+#      passwords and locks the role the restore ran as.
 #   7. Stops the temporary container. The next `docker compose up` will
 #      bring the new iris_db (PG18) online with all data restored.
 #
 # Rollback: see docs/upgrade-to-3.0.0.md.
 
 set -euo pipefail
+
+log()  { printf '\033[1;34m[migrate]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[migrate]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[migrate]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -42,6 +48,56 @@ set -euo pipefail
 # volume without setting COMPOSE_PROJECT_NAME.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ENV_FILE="${PROJECT_ROOT}/.env"
+
+# Export KEY with the value docker compose reads for it from .env, so the
+# restored roles get the password compose hands the containers. The file is
+# parsed, never sourced: a value holding spaces, quotes or `;` can neither
+# break this script nor run anything. As with compose, a variable already
+# set in the environment wins, and the last assignment in the file wins.
+load_env_var() {
+    local key="$1" line value="" found=0 quote=""
+    if [[ -n "${!key+x}" || ! -f "${ENV_FILE}" ]]; then
+        return 0
+    fi
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line%$'\r'}" =~ ^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+            value="${BASH_REMATCH[2]}"
+            found=1
+        fi
+    done < "${ENV_FILE}"
+    if [[ "${found}" != "1" ]]; then
+        return 0
+    fi
+
+    case "${value}" in
+        \'* | \"*)
+            quote="${value:0:1}"
+            value="${value:1}"
+            [[ "${value}" == *"${quote}"* ]] || die "${key} in ${ENV_FILE}: the opening ${quote} is never closed."
+            value="${value%%"${quote}"*}"
+            ;;
+        *)
+            # An unquoted value ends where a ` #` comment starts.
+            value="${value%%[[:space:]]#*}"
+            value="${value%"${value##*[![:space:]]}"}"
+            ;;
+    esac
+    # Outside single quotes compose expands `$` and, in double quotes,
+    # backslash escapes. Reproducing that here would be a guess, and a
+    # wrong guess locks the app out of its own database.
+    if [[ "${quote}" != "'" && "${value}" == *[\$\\]* ]]; then
+        die "${key} in ${ENV_FILE} holds a \`\$\` or a backslash, which docker compose expands and this script cannot. Put the value in single quotes in .env — compose then reads it exactly as written — and re-run."
+    fi
+    export "${key}=${value}"
+}
+
+for _var in COMPOSE_PROJECT_NAME POSTGRES_USER POSTGRES_PASSWORD POSTGRES_ADMIN_USER POSTGRES_ADMIN_PASSWORD; do
+    load_env_var "${_var}"
+done
+
+: "${POSTGRES_USER:?POSTGRES_USER must be set (check .env)}"
+: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (check .env)}"
 
 # Compose project name — derived the same way docker compose does: basename
 # of the project directory, lowercased, keeping only [a-z0-9_-]. Hyphens are
@@ -66,25 +122,13 @@ NEW_IMAGE="postgres:18-alpine"
 TMP_OLD_CTR="iris_pg12_migrate_dump_${TS}"
 TMP_NEW_CTR="iris_pg18_migrate_restore_${TS}"
 
-# Load .env so we pick up POSTGRES_USER / POSTGRES_PASSWORD that the
-# original cluster was initialised with.
-if [[ -f "${PROJECT_ROOT}/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "${PROJECT_ROOT}/.env"
-    set +a
-fi
-
-: "${POSTGRES_USER:?POSTGRES_USER must be set (check .env)}"
-: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (check .env)}"
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-log()  { printf '\033[1;34m[migrate]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[migrate]\033[0m %s\n' "$*" >&2; }
-die()  { printf '\033[1;31m[migrate]\033[0m %s\n' "$*" >&2; exit 1; }
+# $1 as an SQL string literal, and as a quoted SQL identifier.
+sql_literal() { local q="'"; printf '%s' "'${1//${q}/${q}${q}}'"; }
+sql_ident()   { local q='"'; printf '%s' "\"${1//${q}/${q}${q}}\""; }
 
 cleanup() {
     docker rm -f "${TMP_OLD_CTR}" >/dev/null 2>&1 || true
@@ -211,6 +255,14 @@ step_preflight() {
         local latest_dump
         latest_dump="$(ls -1t "${DUMP_DIR}"/iris_pg12_dump_*.sql 2>/dev/null | head -1)"
         if [[ "${backup_ver}" == "12" && -n "${latest_dump}" ]]; then
+            # The backup volume and the dump are kept after a successful run
+            # too, and the dump is taken with --clean: restoring it again
+            # would drop everything IRIS v3 has written since.
+            if [[ -f "${latest_dump}.restored" ]]; then
+                log "${latest_dump} is already restored into ${NEW_VOLUME} — nothing to do."
+                log "To restore it again anyway, which replaces everything written since, remove ${latest_dump}.restored and the volume ${NEW_VOLUME}, then re-run."
+                exit 0
+            fi
             # The remaining restore step reads from ${DUMP_FILE}; re-point it
             # at whatever dump we have on disk so we don't try to create a
             # fresh one against the (now gone) old volume.
@@ -394,14 +446,23 @@ step_restore_to_pg18() {
     # roles keep their md5 hashes and pg_hba.conf's `scram-sha-256` rule
     # rejects them at login. Re-hash the two IRIS roles with the plaintext
     # from .env so the running app can connect on first boot.
+    #
+    # The session runs as ${POSTGRES_USER}, which the dump has just
+    # recreated as a superuser, so it can also lock ${BOOTSTRAP_USER}: a
+    # superuser whose password sits in .env has no business outliving the
+    # restore. initdb's bootstrap superuser cannot be dropped ("required by
+    # the database system"), so it is left without a password and unable to
+    # log in instead.
     log "Re-hashing role passwords as scram-sha-256 (PG18 default)"
     docker exec -i "${TMP_NEW_CTR}" \
-        psql -v ON_ERROR_STOP=1 -U "${BOOTSTRAP_USER}" -d postgres <<SQL
+        psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d postgres <<SQL
 SET password_encryption = 'scram-sha-256';
-ALTER USER "${POSTGRES_USER}" WITH PASSWORD '${POSTGRES_PASSWORD}';
+ALTER USER $(sql_ident "${POSTGRES_USER}") WITH PASSWORD $(sql_literal "${POSTGRES_PASSWORD}");
 $( [[ -n "${POSTGRES_ADMIN_USER:-}" && -n "${POSTGRES_ADMIN_PASSWORD:-}" ]] && \
-   echo "ALTER USER \"${POSTGRES_ADMIN_USER}\" WITH PASSWORD '${POSTGRES_ADMIN_PASSWORD}';" )
+   echo "ALTER USER $(sql_ident "${POSTGRES_ADMIN_USER}") WITH PASSWORD $(sql_literal "${POSTGRES_ADMIN_PASSWORD}");" )
+ALTER ROLE $(sql_ident "${BOOTSTRAP_USER}") NOLOGIN PASSWORD NULL;
 SQL
+    : > "${DUMP_FILE}.restored"
 
     log "Stopping temporary PG18 container"
     docker stop "${TMP_NEW_CTR}" >/dev/null
@@ -424,10 +485,10 @@ step_dump_logical
 step_swap_volumes
 step_restore_to_pg18
 
-log "Done. You can now start IRIS v3.0.0-beta with: docker compose up -d"
+log "Done. You can now start IRIS v3 with: docker compose up -d"
 log "Original PG12 data is preserved in volume '${BACKUP_VOLUME}'"
 log "Cold tarball backup: ${TAR_FILE}"
 log "Logical dump: ${DUMP_FILE}"
 log "Once you have verified the new stack, you can reclaim space with:"
 log "    docker volume rm ${BACKUP_VOLUME}"
-log "    rm '${TAR_FILE}' '${DUMP_FILE}'"
+log "    rm '${TAR_FILE}' '${DUMP_FILE}' '${DUMP_FILE}.restored'"
