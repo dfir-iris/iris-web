@@ -107,7 +107,7 @@ alongside the code they describe:
 - [`iris-backend/architecture.md`](./iris-backend/architecture.md) —
   backend service architecture and data flow.
 - [`iris-backend/deploy/`](./iris-backend/deploy/) — Helm chart and EKS
-  manifests. **v2-era, and not usable for v3.0.0-beta.30**: Docker Compose
+  manifests. **v2-era, and not usable for v3.0.0**: Docker Compose
   is the only supported deployment path for v3. See
   [`docs/upgrade-to-3.0.0.md`](./docs/upgrade-to-3.0.0.md) §5.
 - [`docs/upgrade-to-3.0.0.md`](./docs/upgrade-to-3.0.0.md) — v2.4.x →
