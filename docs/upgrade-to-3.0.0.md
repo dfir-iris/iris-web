@@ -541,7 +541,7 @@ migrating.
 **Can I jump straight from a much older IRIS version?** This document
 only covers the v2.4.x → v3.0.0 jump. If you are on something
 older, upgrade to v2.4.29 first using
-[`iris-backend/upgrades/upgrade_to_2.0.0.py`](../iris-backend/upgrades/upgrade_to_2.0.0.py)
+[`iris-backend/upgrades/upgrade_to_2.0.0.py`](https://github.com/dfir-iris/iris-backend/blob/develop/upgrades/upgrade_to_2.0.0.py)
 and the regular release notes, then come back here.
 
 **Why is my role's password no longer accepted after the migration?**
