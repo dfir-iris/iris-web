@@ -18,7 +18,7 @@ Iris is a web collaborative platform aiming to help incident responders sharing 
 
 ## Table of contents
 - [Getting Started](#getting-started)
-  - [Run IrisWeb](#run-irisweb)
+  - [Running Iris](#running-iris)
   - [Configuration](#configuration)
 - [Versioning](#versioning)
 - [Showcase](#showcase)
@@ -100,13 +100,13 @@ For all available configuration options see [configuration](https://docs.dfir-ir
 Starting with v3, contributor-facing docs live inside the submodules
 alongside the code they describe:
 
-- [`iris-backend/CODESTYLE.md`](./iris-backend/CODESTYLE.md) — Python
+- [`iris-backend/CODESTYLE.md`](https://github.com/dfir-iris/iris-backend/blob/develop/CODESTYLE.md) — Python
   and Flask conventions for the backend.
-- [`iris-backend/CONFIGURATION.md`](./iris-backend/CONFIGURATION.md) —
+- [`iris-backend/CONFIGURATION.md`](https://github.com/dfir-iris/iris-backend/blob/develop/CONFIGURATION.md) —
   full backend env var reference (superset of the online docs).
-- [`iris-backend/architecture.md`](./iris-backend/architecture.md) —
+- [`iris-backend/architecture.md`](https://github.com/dfir-iris/iris-backend/blob/develop/architecture.md) —
   backend service architecture and data flow.
-- [`iris-backend/deploy/`](./iris-backend/deploy/) — Helm chart and EKS
+- [`iris-backend/deploy/`](https://github.com/dfir-iris/iris-backend/tree/develop/deploy) — Helm chart and EKS
   manifests. **v2-era, and not usable for v3.0.0**: Docker Compose
   is the only supported deployment path for v3. See
   [`docs/upgrade-to-3.0.0.md`](./docs/upgrade-to-3.0.0.md) §5.
